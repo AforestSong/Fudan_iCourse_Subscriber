@@ -342,5 +342,56 @@ def run():
     reporter.run_footer()
 
 
+def retry_cached():
+    """Retry saved transcripts for the requested courses without campus access."""
+    from src.ai import bucketer
+
+    db = Database()
+    summarizer = Summarizer()
+    for provider in summarizer.providers:
+        if provider["name"] == "modelscope":
+            provider["models"] = [
+                "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                "Qwen/Qwen4-35B-A3B",
+                "ZhipuAI/GLM-5.2",
+                "MiniMax/MiniMax-M3",
+                "moonshotai/Kimi-K3.1-Pro",
+            ]
+    failed = []
+    for cid in config.COURSE_IDS:
+        rows = db.conn.execute(
+            """SELECT l.*, c.title AS course_title FROM lectures l
+               JOIN courses c ON c.course_id = l.course_id
+               WHERE l.course_id = ? AND l.processed_at IS NULL
+               AND trim(coalesce(l.transcript, '')) != ''
+               ORDER BY l.date""", (cid,)
+        ).fetchall()
+        for row in rows:
+            sid = row["sub_id"]
+            print("Retrying", row["sub_title"])
+            try:
+                if not (row["summary"] or "").strip():
+                    prompt, _ = bucketer.assemble(
+                        row["transcript"], None, db.get_done_ppt_pages(sid))
+                    summary, model = summarizer.summarize(row["course_title"], prompt)
+                    if not summary.strip():
+                        raise ValueError("No summary returned")
+                    db.update_summary(sid, summary, model)
+                    print("Saved", row["sub_title"], model, len(summary))
+                db.mark_processed(sid)
+                db.clear_error(sid)
+            except Exception as exc:
+                failed.append(sid)
+                print("Failed", row["sub_title"], type(exc).__name__)
+    items = [r for r in db.get_unsent_lectures() if r["course_id"] in config.COURSE_IDS]
+    if items:
+        print("Sending", len(items), "summaries")
+        if not Emailer().send(items):
+            raise RuntimeError("Delivery failed")
+        db.mark_emailed_batch([r["sub_id"] for r in items])
+    if failed:
+        raise RuntimeError(f"{len(failed)} summaries failed")
+
+
 if __name__ == "__main__":
-    run()
+    retry_cached()

@@ -276,6 +276,29 @@ def main():
         print("Email configuration incomplete. Set SMTP_EMAIL, SMTP_PASSWORD, RECEIVER_EMAIL.")
         sys.exit(1)
 
+    if sub_ids and not args.pdf and not args.md:
+        # Recovery export: explicit lessons only, never send completed summaries.
+        from html import escape
+        if len(course_ids) != 1 or not sub_ids:
+            sys.exit("Specify one course and failed lecture IDs.")
+        sent = 0
+        for sid in dict.fromkeys(sub_ids):
+            row = db.get_lecture(sid)
+            if not row or row["course_id"] != course_ids[0]:
+                continue
+            if row["processed_at"] or row["summary"] or not row["transcript"]:
+                continue
+            body = row["transcript"]
+            slides = [page["text"] for page in db.get_done_ppt_pages(sid)]
+            if slides:
+                body += "\n\n【课件识别】\n" + "\n".join(slides)
+            title = "[iCourse 待总结转录稿] " + row["sub_title"]
+            _send_html_email(title, '<div style="white-space:pre-wrap">' + escape(body) + '</div>', body)
+            sent += 1
+            print("Sent transcript", sid)
+        print("Total transcripts sent", sent)
+        return
+
     if args.pdf:
         try:
             import weasyprint  # noqa: PLC0415
